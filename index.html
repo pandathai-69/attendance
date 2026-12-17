@@ -147,6 +147,7 @@ tbody td input[type="date"]{min-width:0;}tbody td input[type="date"]::-webkit-ca
 <!-- SETTINGS -->
 <div class="panel noprint">
   <div class="ptitle">Basic Settings</div>
+    <div id="setScopeNote" style="font-size:11px;color:#2563EB;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:7px 10px;margin:6px 0 10px;line-height:1.5;"></div>
 
   <!-- Row 1: Shift & Rates -->
   <div class="sgroup-label">Shift & Pay Rates</div>
@@ -164,9 +165,9 @@ tbody td input[type="date"]{min-width:0;}tbody td input[type="date"]::-webkit-ca
   <!-- Row 2: Salary & Allowances — all 5 inline parallel -->
   <div class="sgroup-label">Salary &amp; Allowances</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-bottom:14px;">
-    <div class="sf"><label>Basic Salary (RM)</label><input type="text" id="bas" placeholder="0.00" style="width:100%" oninput="calcSummary()"></div>
-    <div class="sf"><label>Allowance (RM)</label><input type="text" id="alw" placeholder="0.00" style="width:100%" oninput="calcSummary()"></div>
-    <div class="sf"><label>Others (RM)</label><input type="text" id="oth" placeholder="0.00" style="width:100%" oninput="calcSummary()"></div>
+    <div class="sf"><label>Basic Salary (RM)</label><input type="text" id="bas" placeholder="0.00" style="width:100%" oninput="onSettingEdit()"></div>
+    <div class="sf"><label>Allowance (RM)</label><input type="text" id="alw" placeholder="0.00" style="width:100%" oninput="onSettingEdit()"></div>
+    <div class="sf"><label>Others (RM)</label><input type="text" id="oth" placeholder="0.00" style="width:100%" oninput="onSettingEdit()"></div>
     <div class="sf" style="grid-column:1/-1;">
       <label>Meal Allowance Tiers (RM) — based on OT/extra hours worked</label>
       <div id="mealTiersWrap" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
@@ -179,9 +180,9 @@ tbody td input[type="date"]{min-width:0;}tbody td input[type="date"]::-webkit-ca
   <!-- Row 3: Leave Entitlement — 3 inline parallel -->
   <div class="sgroup-label">Leave Entitlement (days)</div>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;">
-    <div class="sf"><label>Annual Leave</label><input type="text" id="lvA" placeholder="e.g. 14" style="width:100%" oninput="calcSummary()"></div>
-    <div class="sf"><label>Medical Leave</label><input type="text" id="lvM" placeholder="e.g. 14" style="width:100%" oninput="calcSummary()"></div>
-    <div class="sf"><label>Unpaid Leave</label><input type="text" id="lvU" placeholder="opt." style="width:100%" oninput="calcSummary()"></div>
+    <div class="sf"><label>Annual Leave</label><input type="text" id="lvA" placeholder="e.g. 14" style="width:100%" oninput="onSettingEdit()"></div>
+    <div class="sf"><label>Medical Leave</label><input type="text" id="lvM" placeholder="e.g. 14" style="width:100%" oninput="onSettingEdit()"></div>
+    <div class="sf"><label>Unpaid Leave</label><input type="text" id="lvU" placeholder="opt." style="width:100%" oninput="onSettingEdit()"></div>
   </div>
   <div class="note">
     📌 Mon–Fri & Sat: 8h regular (break deducted). Hours outside shift = OT. &nbsp;|&nbsp;
@@ -312,7 +313,8 @@ let CLOUD_URL='';
 let mealTiers=[{hrs:2,amt:20}]; // default: matches old behavior (OT>=2h -> RM20)
 
 // ── HELPERS ────────────────────────────────────────────────────────────────
-const g = id => { const el=document.getElementById(id); return el?el.value:''; };
+let SETCTX=null;   // while a row is calculated: the settings in force in that row's month
+const g = id => { if(SETCTX && Object.prototype.hasOwnProperty.call(SETCTX,id)) return SETCTX[id]; const el=document.getElementById(id); return el?el.value:''; };
 const n = id => { const v=parseFloat(g(id)); return isNaN(v)?0:v; };
 const toMin = t => { if(!t) return 0; const [h,m]=(t+'').split(':').map(Number); return h*60+(m||0); };
 // Returns worked minutes, handling past-midnight (timeOut < timeIn adds 24h)
@@ -337,9 +339,90 @@ function applySettings(s){
   }
   renderMealTiers();
 }
-function shiftFor(dow){
-  if(dow===6) return {s:g('saS')||'09:00', e:g('saE')||'18:00', cap:8};
-  return             {s:g('wdS')||'09:00', e:g('wdE')||'18:00', cap:8};
+// ── EFFECTIVE-DATED SETTINGS ───────────────────────────────────────────────
+// Pay, allowance, shift and leave-entitlement values are no longer one global set. Each change
+// is recorded with the month it was made in and applies from that month onward, until the next
+// change. Earlier months keep their own values. Employee name/position stay global.
+const VERSIONED_KEYS=SIDS.filter(id=>id!=='empName'&&id!=='empPos').concat(['mealTiersJSON']);
+let S_BASE=null;        // values in force from the beginning (older single-settings data lands here)
+let settingsHist=[];    // [{y,m,d:{field:value}}] ascending; d holds only the fields changed that month
+let SET_SHOWN=null;     // {y,m}: month whose values the Settings fields currently show
+const mDiff=(y1,m1,y2,m2)=>(y1-y2)*12+(m1-m2);   // <0 earlier, 0 same, >0 later
+function pickVersioned(o){ const r={}; VERSIONED_KEYS.forEach(k=>{ if(o&&o[k]!==undefined) r[k]=o[k]; }); return r; }
+function canonSet(k,v){ if(k==='mealTiersJSON'){ try{ return JSON.stringify(JSON.parse(v)); }catch(e){} } return String(v); }
+function effSettings(y,m,skipSame){
+  const e=Object.assign({}, S_BASE||pickVersioned(getSettings()));
+  for(const h of settingsHist){
+    const c=mDiff(h.y,h.m,y,m);
+    if(c>0) break;
+    if(c===0&&skipSame) continue;
+    Object.assign(e,h.d);
+  }
+  return e;
+}
+function tiersInUse(){
+  if(SETCTX&&SETCTX.mealTiersJSON){ try{ const p=JSON.parse(SETCTX.mealTiersJSON); if(Array.isArray(p)) return p; }catch(e){} }
+  return mealTiers;
+}
+// Record whatever is typed in the Settings fields against the month being shown.
+function commitSettings(){
+  if(SETCTX) return;
+  if(!SET_SHOWN) SET_SHOWN={y:year,m:mon};
+  if(!S_BASE){ S_BASE=pickVersioned(getSettings()); return; }
+  const cur=pickVersioned(getSettings()), y=SET_SHOWN.y, m=SET_SHOWN.m;
+  const hasEntry=settingsHist.some(h=>h.y===y&&h.m===m);
+  const hasEarlierEntry=settingsHist.some(h=>mDiff(h.y,h.m,y,m)<0);
+  const hasEarlierRows=rows.some(r=>r.year!=null&&r.month!=null&&mDiff(r.year,r.month,y,m)<0);
+  if(!hasEntry&&!hasEarlierEntry&&!hasEarlierRows){          // nothing earlier to protect → edit the starting values
+    VERSIONED_KEYS.forEach(k=>{ if(cur[k]!==undefined) S_BASE[k]=cur[k]; });
+    updateSettingsNote(); return;
+  }
+  const prior=effSettings(y,m,true), d={};
+  VERSIONED_KEYS.forEach(k=>{ if(cur[k]!==undefined&&canonSet(k,cur[k])!==canonSet(k,prior[k]===undefined?'':prior[k])) d[k]=cur[k]; });
+  let ent=settingsHist.find(h=>h.y===y&&h.m===m);
+  if(Object.keys(d).length){
+    if(!ent){ ent={y:y,m:m,d:{}}; settingsHist.push(ent); settingsHist.sort((a,b)=>(a.y-b.y)||(a.m-b.m)); }
+    ent.d=d;
+  } else if(ent){ settingsHist.splice(settingsHist.indexOf(ent),1); }   // typed back to the inherited values
+  updateSettingsNote();
+}
+function showMonthSettings(){
+  SET_SHOWN={y:year,m:mon};
+  const e=effSettings(year,mon);
+  SIDS.forEach(id=>{ if(id==='empName'||id==='empPos') return; const el=document.getElementById(id); if(el&&e[id]!==undefined) el.value=e[id]; });
+  try{ const p=JSON.parse(e.mealTiersJSON); if(Array.isArray(p)) mealTiers=p; }catch(ex){}
+  renderMealTiers();
+  updateSettingsNote();
+}
+function syncMonthSettings(){
+  if(!SET_SHOWN||SET_SHOWN.y!==year||SET_SHOWN.m!==mon){ if(SET_SHOWN) commitSettings(); showMonthSettings(); }
+}
+function updateSettingsNote(){
+  const el=document.getElementById('setScopeNote'); if(!el) return;
+  const label=MN[mon]+' '+year, own=settingsHist.some(h=>h.y===year&&h.m===mon);
+  el.innerHTML='📅 Showing the values in effect for <b>'+label+'</b>. Changes here apply from <b>'+label+'</b> onward — earlier months are not affected.'+(own?' <span style="color:#d97706;font-weight:600">(changed in this month)</span>':'');
+}
+function settingsPayload(){
+  commitSettings();
+  const latest=Object.assign({}, S_BASE||{});
+  settingsHist.forEach(h=>Object.assign(latest,h.d));
+  const cur=getSettings(); latest.empName=cur.empName; latest.empPos=cur.empPos;   // global fields
+  return {settings:latest, settingsBase:S_BASE, settingsHist:settingsHist};
+}
+function loadSettingsFromPayload(d){
+  if(!d) return;
+  if(d.settingsBase){ S_BASE=pickVersioned(d.settingsBase); settingsHist=Array.isArray(d.settingsHist)?d.settingsHist:[]; }
+  else if(d.settings){ S_BASE=pickVersioned(d.settings); settingsHist=[]; }
+  else return;
+  if(d.settings){ ['empName','empPos'].forEach(k=>{ const el=document.getElementById(k); if(el&&d.settings[k]!==undefined) el.value=d.settings[k]; }); }
+  SET_SHOWN=null; showMonthSettings();
+}
+function onSettingEdit(){ commitSettings(); calcSummary(); saveLocal(); scheduleSave(); }
+
+function shiftFor(dow,y,m){
+  const S=(y!=null&&m!=null)?effSettings(y,m):null, v=id=>S?S[id]:g(id);
+  if(dow===6) return {s:v('saS')||'09:00', e:v('saE')||'18:00', cap:8};
+  return             {s:v('wdS')||'09:00', e:v('wdE')||'18:00', cap:8};
 }
 function autoType(dow){
   return '— Select —';
@@ -379,13 +462,18 @@ function getMealAllowance(otHours){
   // Find the tier with the HIGHEST hour threshold that otHours still meets,
   // and return its RM amount. Returns 0 if no tier is met.
   let bestTier=null;
-  mealTiers.forEach(t=>{
+  tiersInUse().forEach(t=>{
     if(otHours>=t.hrs && (!bestTier||t.hrs>bestTier.hrs)) bestTier=t;
   });
   return bestTier?bestTier.amt:0;
 }
 
 function calcRow(r){
+  const prevCtx=SETCTX;
+  SETCTX=(r.year!=null&&r.month!=null)?effSettings(r.year,r.month):null;
+  try{ calcRowInner(r); } finally{ SETCTX=prevCtx; }
+}
+function calcRowInner(r){
   const hr=n('hrR'), dr=n('drR'), brk=n('brk');
   const rOT=n('rOT'), rSun=n('rSun'), rHol=n('rHol'), rOff=n('rOff');
   const aAmt=n('aAmt');
@@ -444,7 +532,7 @@ function calcRow(r){
   r.meal=getMealAllowance(r.otH);
 }
 
-function recalcAll(){ rows.forEach(r=>calcRow(r)); renderTable(); calcSummary(); saveLocal(); scheduleSave(); }
+function recalcAll(){ commitSettings(); rows.forEach(r=>calcRow(r)); renderTable(); calcSummary(); saveLocal(); scheduleSave(); }
 
 // ── ROW MANAGEMENT ─────────────────────────────────────────────────────────
 function addRow(y,m,d,dt,ti,to){
@@ -455,7 +543,7 @@ function addRow(y,m,d,dt,ti,to){
     timeIn:ti||'', timeOut:to||'',
     regH:0,otH:0,totH:0,pay:0,rate:0,meal:0,att:0,remarks:''};
   if(d&&r.dayType!=='— Select —'&&!r.timeIn){
-    const sf=shiftFor(dow); r.timeIn=sf.s; r.timeOut=sf.e;
+    const sf=shiftFor(dow,r.year,r.month); r.timeIn=sf.s; r.timeOut=sf.e;
   }
   calcRow(r); rows.push(r);
   renderTable(); calcSummary(); saveLocal(); scheduleSave(r);
@@ -578,7 +666,7 @@ function updDT(id,val){
   if(val==='— Select —'){ r.timeIn=''; r.timeOut=''; }
   else if(!r.timeIn&&['Regular','Overtime','Rest Day (Sunday)','Public Holiday'].includes(val)){
     const dow=r.date?new Date(r.year,r.month,r.date).getDay():0;
-    const sf=shiftFor(dow); r.timeIn=sf.s; r.timeOut=sf.e;
+    const sf=shiftFor(dow,r.year,r.month); r.timeIn=sf.s; r.timeOut=sf.e;
   }
   calcRow(r); renderRow(r); calcSummary(); saveLocal(); scheduleSave(r);
 }
@@ -595,6 +683,7 @@ function updField(id,f,v){
 
 // ── RENDER TABLE ───────────────────────────────────────────────────────────
 function renderTable(){
+  syncMonthSettings();
   const tb=document.getElementById('tbody');
   if(!tb) return;
   tb.innerHTML='';
@@ -986,6 +1075,7 @@ function saveLocal(){
   try{ 
     localStorage.setItem('ta_rows',JSON.stringify({rows,rid,year,mon}));
     localStorage.setItem('ta_sett',JSON.stringify(getSettings()));
+    localStorage.setItem('ta_setv2',JSON.stringify({base:S_BASE,hist:settingsHist}));
   }catch(e){}
 }
 function loadLocal(){
@@ -996,7 +1086,9 @@ function loadLocal(){
   }catch(e){ rows=[]; rid=0; }
   try{
     const s=JSON.parse(localStorage.getItem('ta_sett')||'{}');
-    applySettings(s);
+    const v2=JSON.parse(localStorage.getItem('ta_setv2')||'null');
+    if(v2&&v2.base) loadSettingsFromPayload({settings:s,settingsBase:v2.base,settingsHist:v2.hist});
+    else loadSettingsFromPayload({settings:s});
   }catch(e){}
 }
 function fixRow(r){
@@ -1120,7 +1212,7 @@ async function doSave(){
   const MAX_RETRIES=3;
   // Partial save: send only the months that changed. Requires the merge-aware
   // Code.gs (it ignores unknown fields, so a full save is always the safe fallback).
-  let body={rows,rid,year,mon,settings:getSettings()};
+  let body={rows,rid,year,mon,...settingsPayload()};
   // mergeOK is set only after a save ACK from a merge-aware Code.gs. Until then every
   // save is a full replace, so deploying the app before Code.gs is harmless.
   if(mergeOK && !fullSaveNeeded && dirtyMonths.size>0){
@@ -1128,7 +1220,7 @@ async function doSave(){
     const want=new Set(dirtyMonths);
     body={mode:'merge',months:months,
           rows:rows.filter(r=>want.has(mKey(r.year,r.month))),
-          rid,year,mon,settings:getSettings()};
+          rid,year,mon,...settingsPayload()};
   }
   const payload=JSON.stringify(body,null,0);
   // Chunk size drives BOTH the number of round-trips and the Apps Script side's work:
@@ -1150,6 +1242,12 @@ async function doSave(){
         // several seconds. Killing it at 25s caused retries that re-ran the whole rebuild.
         const ack=await jsonp(url, cbName, (i===total-1)?90000:25000);
         if(ack&&ack.merge===true) mergeOK=true;   // server understands partial saves
+        // The server answers {ok:false,error:...} when it could not store the data. This used to be
+        // ignored, so a rejected save still showed "Saved" and cleared the unsaved marker.
+        if(ack&&ack.ok===false){
+          const se=new Error('server rejected the save — '+(ack.error||'unknown error'));
+          se.serverRejected=true; throw se;
+        }
       }
       markSaved();
       setStat('ok','🟢 Saved to Google Sheets ✓');
@@ -1157,6 +1255,7 @@ async function doSave(){
       return; // success
     }catch(e){
       lastErr=e.message;
+      if(e.serverRejected) break;   // refused data won't succeed on retry
       if(attempt<MAX_RETRIES){
         setStat('saving','⚠️ Retrying ('+(attempt+1)+'/'+MAX_RETRIES+')…');
         await new Promise(r=>setTimeout(r,attempt*2000));
@@ -1179,7 +1278,7 @@ async function doLoad(){
       year=data.year||new Date().getFullYear();
       mon=data.mon||new Date().getMonth();
       rows.forEach(fixRow);
-      applySettings(data.settings);
+      loadSettingsFromPayload(data);
       saveLocal(); syncSels();
       syncArmed=true;   // cloud copy is now in hand — safe to sync again
       markSaved();      // local now matches cloud: nothing pending
@@ -1207,7 +1306,7 @@ async function doLoad(){
 
 // ── BACKUP & RESTORE ──────────────────────────────────────────────────────
 function backupData(){
-  const payload={rows,rid,year,mon,settings:getSettings()};
+  const payload={rows,rid,year,mon,...settingsPayload()};
   const json=JSON.stringify(payload,null,2);
   const blob=new Blob([json],{type:'application/json'});
   const url2=URL.createObjectURL(blob);
@@ -1236,7 +1335,7 @@ function restoreBackup(){
         year=d.year||new Date().getFullYear();
         mon=d.mon||new Date().getMonth();
         rows.forEach(fixRow);
-        if(d.settings) applySettings(d.settings);
+        loadSettingsFromPayload(d);
         saveLocal(); syncSels();
         rows.forEach(r=>calcRow(r));
         renderTable(); calcSummary();
