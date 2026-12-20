@@ -179,10 +179,9 @@ tbody td input[type="date"]{min-width:0;}tbody td input[type="date"]::-webkit-ca
 
   <!-- Row 3: Leave Entitlement — 3 inline parallel -->
   <div class="sgroup-label">Leave Entitlement (days)</div>
-    <div id="leaveNote" style="font-size:11px;color:#475569;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:6px 9px;margin:4px 0 8px;line-height:1.5;"></div>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px;">
-    <div class="sf"><label>Annual Leave</label><input type="text" id="lvA" placeholder="e.g. 14" style="width:100%" oninput="onLeaveEdit('lvA')"></div>
-    <div class="sf"><label>Medical Leave</label><input type="text" id="lvM" placeholder="e.g. 14" style="width:100%" oninput="onLeaveEdit('lvM')"></div>
+    <div class="sf"><label>Annual Leave</label><input type="text" id="lvA" placeholder="e.g. 14" style="width:100%" oninput="onSettingEdit()"></div>
+    <div class="sf"><label>Medical Leave</label><input type="text" id="lvM" placeholder="e.g. 14" style="width:100%" oninput="onSettingEdit()"></div>
     <div class="sf"><label>Unpaid Leave</label><input type="text" id="lvU" placeholder="opt." style="width:100%" oninput="onSettingEdit()"></div>
   </div>
   <div class="note">
@@ -381,7 +380,6 @@ function commitSettings(){
   const prior=effSettings(y,m,true), d={};
   VERSIONED_KEYS.forEach(k=>{ if(cur[k]!==undefined&&canonSet(k,cur[k])!==canonSet(k,prior[k]===undefined?'':prior[k])) d[k]=cur[k]; });
   let ent=settingsHist.find(h=>h.y===y&&h.m===m);
-  if(ent&&ent.p) ent.p.forEach(k=>{ if(cur[k]!==undefined) d[k]=cur[k]; });   // pinned = a new entitlement starts here, even if the number is the same
   if(Object.keys(d).length){
     if(!ent){ ent={y:y,m:m,d:{}}; settingsHist.push(ent); settingsHist.sort((a,b)=>(a.y-b.y)||(a.m-b.m)); }
     ent.d=d;
@@ -400,7 +398,6 @@ function syncMonthSettings(){
   if(!SET_SHOWN||SET_SHOWN.y!==year||SET_SHOWN.m!==mon){ if(SET_SHOWN) commitSettings(); showMonthSettings(); }
 }
 function updateSettingsNote(){
-  updateLeaveNote();
   const el=document.getElementById('setScopeNote'); if(!el) return;
   const label=MN[mon]+' '+year, own=settingsHist.some(h=>h.y===year&&h.m===mon);
   el.innerHTML='📅 Showing the values in effect for <b>'+label+'</b>. Changes here apply from <b>'+label+'</b> onward — earlier months are not affected.'+(own?' <span style="color:#d97706;font-weight:600">(changed in this month)</span>':'');
@@ -419,50 +416,6 @@ function loadSettingsFromPayload(d){
   else return;
   if(d.settings){ ['empName','empPos'].forEach(k=>{ const el=document.getElementById(k); if(el&&d.settings[k]!==undefined) el.value=d.settings[k]; }); }
   SET_SHOWN=null; showMonthSettings();
-}
-// ── LEAVE ENTITLEMENT PERIODS ─────────────────────────────────────────────
-// A leave entitlement runs from the month it is set until the next time it is set. Leave taken before
-// that month is NOT deducted from the new entitlement. Editing the field — even to the same number —
-// starts a new period in the month being shown (recorded as a "pin" on that month's settings entry).
-function leaveStart(key,y,m){
-  let s=null;
-  for(const h of settingsHist){
-    if(mDiff(h.y,h.m,y,m)>0) break;
-    if((h.p&&h.p.indexOf(key)>=0)||(h.d&&h.d[key]!==undefined)) s={y:h.y,m:h.m};
-  }
-  return s;
-}
-function pinLeave(key){
-  if(!S_BASE||!SET_SHOWN) return;
-  const y=SET_SHOWN.y, m=SET_SHOWN.m;
-  const hasEarlier=settingsHist.some(h=>mDiff(h.y,h.m,y,m)<0)||rows.some(r=>r.year!=null&&r.month!=null&&mDiff(r.year,r.month,y,m)<0);
-  if(!hasEarlier) return;                       // nothing earlier to restart from
-  let ent=settingsHist.find(h=>h.y===y&&h.m===m);
-  if(!ent){ ent={y:y,m:m,d:{}}; settingsHist.push(ent); settingsHist.sort((a,b)=>(a.y-b.y)||(a.m-b.m)); }
-  ent.p=ent.p||[]; if(ent.p.indexOf(key)<0) ent.p.push(key);
-  ent.d[key]=getSettings()[key];
-}
-function onLeaveEdit(key){ commitSettings(); pinLeave(key); updateSettingsNote(); calcSummary(); saveLocal(); scheduleSave(); }
-function undoLeaveReset(){
-  if(!SET_SHOWN) return;
-  const ent=settingsHist.find(h=>h.y===SET_SHOWN.y&&h.m===SET_SHOWN.m); if(!ent) return;
-  const prior=effSettings(SET_SHOWN.y,SET_SHOWN.m,true);
-  ['lvA','lvM'].forEach(k=>{
-    if((ent.p&&ent.p.indexOf(k)>=0)||(ent.d&&ent.d[k]!==undefined)){
-      const el=document.getElementById(k); if(el&&prior[k]!==undefined) el.value=prior[k];
-      if(ent.p) ent.p=ent.p.filter(x=>x!==k);
-    }
-  });
-  if(ent.p&&!ent.p.length) delete ent.p;
-  commitSettings(); calcSummary(); saveLocal(); scheduleSave(); updateSettingsNote();
-}
-function updateLeaveNote(){
-  const el=document.getElementById('leaveNote'); if(!el) return;
-  const label=MN[mon]+' '+year, ent=settingsHist.find(h=>h.y===year&&h.m===mon), st=[];
-  const has=k=>ent&&((ent.p&&ent.p.indexOf(k)>=0)||(ent.d&&ent.d[k]!==undefined));
-  if(has('lvA')) st.push('annual'); if(has('lvM')) st.push('medical');
-  el.innerHTML='Changing a leave entitlement here starts a <b>new entitlement from '+label+'</b> — leave taken in earlier months is no longer deducted from it.'+
-    (st.length?'<br><span style="color:#16a34a;font-weight:600">✅ A new '+st.join(' + ')+' entitlement starts this month.</span> <a href="#" onclick="undoLeaveReset();return false;" style="color:#dc2626">Undo</a>':'');
 }
 function onSettingEdit(){ commitSettings(); calcSummary(); saveLocal(); scheduleSave(); }
 
@@ -1027,10 +980,8 @@ function renderFooter(vis){
 // Returns leave taken BEFORE the given year/month (for carry-forward display)
 function getLeaveCarryForward(targetYear, targetMon){
   const isBefore = r => r.year < targetYear || (r.year===targetYear && r.month < targetMon);
-  const sA=leaveStart('lvA',targetYear,targetMon), sM=leaveStart('lvM',targetYear,targetMon);
-  const since=(r,st)=>!st||!(r.year<st.y||(r.year===st.y&&r.month<st.m));   // count only leave from the start of the entitlement in force
-  const annBefore = rows.filter(r=>isBefore(r)&&since(r,sA)&&r.dayType==='Annual Leave').length;
-  const medBefore = rows.filter(r=>isBefore(r)&&since(r,sM)&&r.dayType==='Medical Leave').length;
+  const annBefore = rows.filter(r=>isBefore(r)&&r.dayType==='Annual Leave').length;
+  const medBefore = rows.filter(r=>isBefore(r)&&r.dayType==='Medical Leave').length;
   const annThisMon= rows.filter(r=>r.year===targetYear&&r.month===targetMon&&r.dayType==='Annual Leave').length;
   const medThisMon= rows.filter(r=>r.year===targetYear&&r.month===targetMon&&r.dayType==='Medical Leave').length;
   const annEnt=n('lvA'), medEnt=n('lvM');
